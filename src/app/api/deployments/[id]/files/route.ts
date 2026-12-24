@@ -1,0 +1,98 @@
+import { NextRequest, NextResponse } from "next/server";
+import {
+  createFolder,
+  deleteFileOrFolder,
+  listFiles,
+  readFileContent,
+  writeFileContent,
+} from "@/lib/runtime-engine";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+export async function GET(
+  req: NextRequest,
+  ctx: { params: Promise<{ id: string }> }
+) {
+  try {
+    const { id } = await ctx.params;
+    const { searchParams } = new URL(req.url);
+    const filePath = searchParams.get("file");
+    const subPath = searchParams.get("path") || "";
+
+    if (filePath) {
+      const file = readFileContent(id, filePath);
+      return NextResponse.json({ file });
+    }
+
+    const files = listFiles(id, subPath);
+    return NextResponse.json({ path: subPath, files });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Failed to read files";
+    return NextResponse.json({ error: msg }, { status: 400 });
+  }
+}
+
+export async function POST(
+  req: NextRequest,
+  ctx: { params: Promise<{ id: string }> }
+) {
+  try {
+    const { id } = await ctx.params;
+    const contentType = req.headers.get("content-type") || "";
+
+    // Real file upload via multipart/form-data
+    if (contentType.includes("multipart/form-data")) {
+      const form = await req.formData();
+      const targetDir = String(form.get("path") || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+      const uploaded: string[] = [];
+
+      for (const [, val] of form.entries()) {
+        if (val instanceof File) {
+          const buf = Buffer.from(await val.arrayBuffer());
+          const rel = targetDir ? `${targetDir}/${val.name}` : val.name;
+          writeFileContent(id, rel, buf);
+          uploaded.push(rel);
+        }
+      }
+      return NextResponse.json({ ok: true, uploaded });
+    }
+
+    // JSON actions: write file or mkdir
+    const body = await req.json();
+    const action = String(body.action || "write");
+    const relPath = String(body.path || "").trim();
+    if (!relPath) {
+      return NextResponse.json({ error: "Path is required" }, { status: 400 });
+    }
+
+    if (action === "mkdir") {
+      createFolder(id, relPath);
+    } else {
+      writeFileContent(id, relPath, String(body.content ?? ""));
+    }
+    return NextResponse.json({ ok: true, path: relPath });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "File operation failed";
+    return NextResponse.json({ error: msg }, { status: 400 });
+  }
+}
+
+export async function DELETE(
+  req: NextRequest,
+  ctx: { params: Promise<{ id: string }> }
+) {
+  try {
+    const { id } = await ctx.params;
+    const { searchParams } = new URL(req.url);
+    const relPath = searchParams.get("path") || "";
+    if (!relPath) {
+      return NextResponse.json({ error: "Path is required" }, { status: 400 });
+    }
+    deleteFileOrFolder(id, relPath);
+    return NextResponse.json({ ok: true });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Delete failed";
+    return NextResponse.json({ error: msg }, { status: 400 });
+  }
+}
